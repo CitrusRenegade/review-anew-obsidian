@@ -200,7 +200,12 @@ export class ReviewDetailsPopover extends Component {
       this.close();
     });
     this.registerDomEvent(doc, "keydown", (event) => {
-      if (event.key === "Escape") this.close();
+      if (event.key !== "Escape") return;
+      // Obsidian's own Escape handling would move focus back into the editor
+      // after close() restored it to the status-bar anchor.
+      event.preventDefault();
+      event.stopPropagation();
+      this.close();
     });
 
     const viewWindow = doc.defaultView;
