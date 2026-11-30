@@ -51,7 +51,7 @@ const freePort = () => new Promise(ok => { const s = createServer(); s.listen(0,
 function preflight() {
   const problems = [];
   const have = cmd => spawnSync('sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore' }).status === 0;
-  for (const cmd of ['Xvfb', 'openbox', ...(only.has('visual') ? ['compare'] : [])]) if (!have(cmd)) problems.push(`${cmd} is not installed`);
+  for (const cmd of ['Xvfb', 'openbox']) if (!have(cmd)) problems.push(`${cmd} is not installed`);
   if (!existsSync(obsidianBin)) problems.push(`Obsidian not found at ${obsidianBin}`);
   else {
     const sandbox = join(dirname(obsidianBin), 'chrome-sandbox');
@@ -182,108 +182,48 @@ async function launch() {
   if (!procs.length || wrongUser.length) throw Object.assign(new Error(`Obsidian processes not running as ${testUser}: ${wrongUser.join(' | ').slice(0, 300)}`), { blocked: true });
   if (procs[0].includes('--no-sandbox') || !procs.some(l => l.includes('chrome-sandbox'))) throw Object.assign(new Error('Chromium sandbox helper is not active for the main process'), { blocked: true });
   log(`Obsidian ${version} on :${display}, CDP ${port}, vault ${vaultPath}`);
-  return env;
+  return { ...env, CDP_ENDPOINT: `http://127.0.0.1:${port}` };
 }
 
-function runNative(env) {
+async function runNative(env) {
   const report = join(artifacts, 'native.json');
-  let code = 0;
-  try {
-    execFileSync('node', [join(repo, 'tests/native/runReviewSmoke.mjs'), `--vault=${vaultName}`, `--vault-path=${vaultPath}`,
-      `--run-id=${runId.replace('headless-', 'n')}`, `--report=${report}`],
-    { env: { ...env, OBSIDIAN_CLI: obsidianCli, TMPDIR: childTmp }, stdio: 'inherit', timeout: 600000 });
-  } catch (e) { code = e.status ?? 1; }
+  const { status } = await runChild([join(repo, 'tests/native/runReviewSmoke.mjs'), `--vault=${vaultName}`, `--vault-path=${vaultPath}`,
+      `--run-id=${runId.replace('headless-', 'n')}`, `--report=${report}`], 600000, { ...env, OBSIDIAN_CLI: obsidianCli, TMPDIR: childTmp }, true);
+  const code = status ?? 1;
   for (const f of readdirSync(childTmp)) if (f.endsWith('.png')) copyFileSync(join(childTmp, f), join(artifacts, f));
   record('native acceptance (tests/native)', code === 0 ? 'Passed' : code === 2 ? 'Blocked' : 'Failed', `exit ${code}, report native.json`);
 }
 
-// Fixture reviewed 50 days ago against the 45-day default: the status reads "Overdue · 5 days" on any date.
-async function openFixture(path) {
-  await page.evaluate(async ({ path }) => {
-    const d = new Date(Date.now() - 50 * 864e5);
-    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const folder = path.split('/').slice(0, -1).join('/');
-    if (folder && !app.vault.getAbstractFileByPath(folder)) await app.vault.createFolder(folder);
-    const file = app.vault.getAbstractFileByPath(path) ?? await app.vault.create(path, `---\nreviewed: ${day}\n---\n# Fixture\n\nVisual fixture.\n`);
-    await app.workspace.getLeaf(false).openFile(file);
-  }, { path });
-  await page.waitForFunction(() => document.querySelector('.review-status-bar:not(.review-hidden)')?.textContent.includes('Overdue'), null, { timeout: 15000 });
+// Runs a child process without blocking the event loop; resolves to { status, stdout, stderr }.
+function runChild(args, timeout, env = process.env, inherit = false) {
+  return new Promise(resolveChild => {
+    const child = spawn(process.execPath, args, { env, stdio: inherit ? 'inherit' : 'pipe' });
+    let stdout = '', stderr = '';
+    child.stdout?.on('data', d => { stdout += d; });
+    child.stderr?.on('data', d => { stderr += d; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
+    child.on('close', status => { clearTimeout(timer); resolveChild({ status, stdout, stderr }); });
+  });
 }
 
-async function compareShot(name, locator) {
-  const actual = join(artifacts, `${name}.png`);
-  // Baselines are per Obsidian version: different builds render differently.
-  mkdirSync(join(here, 'baselines', obsidianVersion), { recursive: true });
-  const baseline = join(here, 'baselines', obsidianVersion, `${name}.png`);
-  await locator.screenshot({ path: actual, animations: 'disabled', mask: [page.locator('.review-details-last-reviewed')], maskColor: '#ff00ff' });
-  if (flag('update-baselines') || !existsSync(baseline)) {
-    copyFileSync(actual, baseline);
-    return record(`visual ${name}`, 'Blocked', 'baseline written; review it and rerun');
-  }
-  try {
-    execFileSync('compare', ['-metric', 'AE', '-fuzz', '2%', actual, baseline, join(artifacts, `${name}.diff.png`)], { stdio: 'pipe' });
-    record(`visual ${name}`, 'Passed');
-  } catch (e) {
-    const pixels = String(e.stderr).trim();
-    record(`visual ${name}`, 'Failed', `${pixels} differing pixels (or size changed); see ${name}.diff.png`);
-  }
-}
-
-async function runVisual() {
-  // Earlier steps leave transient Notices; clear them so shots compare the plugin UI only.
-  await page.evaluate(() => document.querySelectorAll('.notice').forEach(n => n.remove()));
-  // A long folder rule exercises the path-ending layout; 7 days against 50 reads "Overdue · 43 days".
-  const folder = 'Visual/Projects and research/Long folder names for layout checks/Tutorials and scripts';
-  await page.evaluate(async ({ id, folder }) => {
-    const plugin = app.plugins.plugins[id];
-    plugin.settings.folderIntervals.push({ folder, days: 7 });
-    await plugin.saveSettings();
-    plugin.refreshReviewState?.();
-  }, { id: pluginId, folder });
-  await openFixture(`${folder}/Fixture.md`);
-  for (const [name, width] of [['details-1440', 1440], ['details-420', 420]]) {
-    await page.evaluate(w => window.require('electron').remote.getCurrentWindow().setBounds({ x: 0, y: 0, width: w, height: 900 }), width);
-    await delay(400);
-    await page.locator('.review-status-bar').click();
-    const popover = page.locator('.review-details-popover:not([aria-hidden])');
-    await popover.waitFor({ timeout: 5000 });
-    await popover.locator('summary').click();
-    await popover.locator('.review-details-folder-days').waitFor({ timeout: 5000 });
-    await delay(200);
-    await compareShot(name, popover);
-    await page.keyboard.press('Escape');
-    await popover.waitFor({ state: 'detached', timeout: 5000 });
-  }
-  await page.evaluate(() => window.require('electron').remote.getCurrentWindow().setBounds({ x: 0, y: 0, width: 1440, height: 900 }));
-}
-
-async function runMobile() {
-  const errorsBefore = consoleLines.filter(l => /\[(error|pageerror)\]/.test(l)).length;
-  await page.evaluate(() => window.require('electron').remote.getCurrentWindow().setBounds({ x: 0, y: 0, width: 400, height: 860 }));
-  await page.evaluate(() => app.emulateMobile(true));
-  await page.waitForFunction(id => document.body.classList.contains('is-mobile') && window.app?.workspace?.layoutReady && !!window.app.plugins.plugins[id], pluginId, { timeout: 30000 });
-  const state = await page.evaluate(async id => {
-    const cmds = ['open-random', 'mark-current'].map(c => `${id}:${c}`);
-    if (!app.vault.getAbstractFileByPath('Mobile')) await app.vault.createFolder('Mobile');
-    const file = await app.vault.create('Mobile/Mark.md', '---\nkeep: unchanged\n---\n# Mobile\n');
-    await app.workspace.getLeaf(false).openFile(file);
-    await new Promise(r => setTimeout(r, 300));
-    app.commands.executeCommandById(`${id}:mark-current`);
-    for (let i = 0; i < 50 && !app.metadataCache.getFileCache(file)?.frontmatter?.reviewed; i++) await new Promise(r => setTimeout(r, 100));
-    const fm = app.metadataCache.getFileCache(file)?.frontmatter ?? {};
-    return { missing: cmds.filter(c => !app.commands.commands[c]), reviewed: fm.reviewed, keep: fm.keep, statusVisible: !!document.querySelector('.review-status-bar:not(.review-hidden)')?.offsetParent };
-  }, pluginId);
-  const d = new Date();
-  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const errors = consoleLines.filter(l => /\[(error|pageerror)\]/.test(l)).length - errorsBefore;
-  await page.screenshot({ path: join(artifacts, 'mobile.png') });
-  const problems = [];
-  if (state.missing.length) problems.push(`commands missing: ${state.missing.join(', ')}`);
-  if (state.reviewed !== today) problems.push(`mark-current wrote ${state.reviewed ?? 'nothing'}, expected ${today}`);
-  if (state.keep !== 'unchanged') problems.push('unrelated frontmatter changed');
-  if (errors) problems.push(`${errors} console error(s)`);
-  record('mobile emulation: plugin loads, commands work, no errors', problems.length ? 'Failed' : 'Passed', problems.join('; ') || `status bar ${state.statusVisible ? 'visible' : 'hidden'} on mobile`);
-  await page.evaluate(() => app.emulateMobile(false));
+// Visual baselines and mobile emulation live in tests/native/visual.mjs and run against any
+// Obsidian over CDP (a live window elsewhere, this isolated instance here).
+function runVisualSuite(env) {
+  const steps = ['visual', 'mobile'].filter(s => only.has(s));
+  if (!steps.length) return;
+  // Earlier steps leave transient Notices; they would land in the screenshots.
+  return page.evaluate(() => document.querySelectorAll('.notice').forEach(n => n.remove())).then(async () => {
+    // Async on purpose: a blocked event loop stops reading this process's own CDP socket, and
+    // Chromium then stalls the page while it waits to deliver events (seen as missed metadata).
+    const out = await runChild([join(repo, 'tests/native/visual.mjs'), `--cdp-endpoint=${env.CDP_ENDPOINT}`, `--vault=${vaultName}`,
+      `--only=${steps.join(',')}`, `--report-dir=${join(artifacts, 'visual')}`, ...(flag('update-baselines') ? ['--update-baselines'] : [])], 300000);
+    process.stdout.write(out.stdout ?? '');
+    for (const line of (out.stdout ?? '').split('\n')) {
+      const m = line.match(/^(Passed|Failed|Blocked): (.*?)(?: — (.*))?$/);
+      if (m) results.push({ name: m[2], status: m[1], detail: m[3] ?? '' });
+    }
+    if (out.status !== 0 && !results.some(r => r.status !== 'Passed')) record('visual suite', 'Failed', `exit ${out.status}: ${(out.stderr ?? '').slice(0, 300)}`);
+  });
 }
 
 async function collectArtifacts() {
@@ -317,9 +257,9 @@ try {
   staleBuildGuard();
   provision();
   const env = await launch();
-  if (only.has('native')) runNative(env);
-  if (only.has('visual')) await runVisual();
-  if (only.has('mobile')) await runMobile();
+  // Light, self-cleaning checks first, then the long native suite.
+  await runVisualSuite(env);
+  if (only.has('native')) await runNative(env);
 } catch (e) {
   record('harness', e.blocked ? 'Blocked' : 'Failed', e.message);
   writeFileSync(join(artifacts, 'harness-error.txt'), String(e.stack));

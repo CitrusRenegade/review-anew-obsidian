@@ -20,7 +20,8 @@
     "test:timezones": "node tests/runTimezones.mjs",
     "test:native": "node tests/native/runReviewSmoke.mjs",
     "test:headless": "npm run build && node tests/headless/run.mjs",
-    "test:headless:matrix": "npm run build && node tests/headless/run.mjs --obsidian=1.15.1 && node tests/headless/run.mjs --obsidian=1.13.4"
+    "test:headless:matrix": "npm run build && node tests/headless/run.mjs --obsidian=1.15.1 && node tests/headless/run.mjs --obsidian=1.13.4",
+    "test:visual": "node tests/native/visual.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",
@@ -29,7 +30,9 @@
     "eslint": "^9.39.5",
     "eslint-plugin-obsidianmd": "^0.4.2",
     "obsidian": "latest",
+    "pixelmatch": "8.0.0",
     "playwright": "^1.62.1",
+    "pngjs": "7.0.0",
     "stylelint": "^17.15.0",
     "stylelint-config-obsidianmd": "^0.1.0",
     "tslib": "2.4.0",
