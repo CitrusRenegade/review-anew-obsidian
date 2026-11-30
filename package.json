@@ -18,7 +18,9 @@
     "test": "tsc --noEmit --skipLibCheck --project tsconfig.test.json && vitest run",
     "test:browser": "node --test --test-concurrency=2 tests/browser/*.test.mjs",
     "test:timezones": "node tests/runTimezones.mjs",
-    "test:native": "node tests/native/runReviewSmoke.mjs"
+    "test:native": "node tests/native/runReviewSmoke.mjs",
+    "test:headless": "npm run build && node tests/headless/run.mjs",
+    "test:headless:matrix": "npm run build && node tests/headless/run.mjs --obsidian=1.15.1 && node tests/headless/run.mjs --obsidian=1.13.4"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

@@ -18,7 +18,7 @@ export default defineConfig([
     },
   },
   {
-    files: ["tests/browser/**/*.mjs", "tests/native/**/*.mjs", "tests/runTimezones.mjs"],
+    files: ["tests/browser/**/*.mjs", "tests/native/**/*.mjs", "tests/headless/**/*.mjs", "tests/runTimezones.mjs"],
     languageOptions: { globals: { process: "readonly" } },
     rules: {
       // Test runners execute in Node, outside the plugin bundle.
